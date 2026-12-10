@@ -1,3 +1,4 @@
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
@@ -30,12 +31,43 @@ const executiveReportRoutes = require('./routes/executiveReport');
 const smartOnboardingRoutes = require('./routes/smartOnboarding');
 const adminRoutes = require('./routes/admin');
 
+// מגיש את ה-SPA הבנוי: קבצי assets עם hash נשמרים במטמון לשנה, וכל נתיב
+// GET שאינו API מקבל את index.html כדי שה-router בצד הלקוח יטפל בו.
+const serveFrontend = (app, distDir) => {
+  if (!distDir) return;
+  const indexHtml = path.join(distDir, 'index.html');
+  if (!fs.existsSync(indexHtml)) {
+    console.warn(`[frontend] FRONTEND_DIST_DIR set but ${indexHtml} missing`);
+    return;
+  }
+
+  app.use(
+    express.static(distDir, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    })
+  );
+
+  app.get(/^\/(?!api(?:\/|$)|uploads(?:\/|$)).*/, (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(indexHtml);
+  });
+};
+
 const createApp = () => {
   const app = express();
 
   // בפרוד האפליקציה יושבת מאחורי nginx (reverse proxy) — בלי זה
   // ה-rate limiter רואה את כל המשתמשים כ-127.0.0.1 וחוסם את כולם יחד
   app.set('trust proxy', 1);
+
+  // בפרוד (Dockerfile בשורש) ה-frontend הבנוי מוגש מאותו שרת ובאותו origin.
+  // נרשם לפני ה-rate limiter כדי שקבצי JS/CSS לא יצרכו מהמכסה של ה-API.
+  serveFrontend(app, process.env.FRONTEND_DIST_DIR);
 
   // Rate limiting — תקרה גלובלית נדיבה שמגנה מפני שימוש לרעה בלי לחסום
   // שימוש רגיל: טעינת עמוד אחת שולחת 10-15 קריאות API, ושאלון אונבורדינג

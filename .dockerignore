@@ -3,9 +3,13 @@
 **/coverage
 **/dist
 **/.work
-frontend
+# User-uploaded payslips (PII) and secrets must never enter an image or a
+# cloud build context
+**/uploads
+**/.env
+**/.env.*
+!**/.env.example
 Final_Project_Book
 .claude
 .cursor
 *.md
-.gitignore
