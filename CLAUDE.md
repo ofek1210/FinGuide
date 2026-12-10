@@ -25,6 +25,8 @@ npm run lint              # lint backend + frontend
 npm test                  # backend tests + frontend tests + frontend build (vite build runs as part of `test`)
 ```
 
+Production: root `Dockerfile` builds the frontend and serves it from Express (`FRONTEND_DIST_DIR`, same origin, port 8080). `backend/Dockerfile` is dev-only. Azure App Service deploy steps: `docs/DEPLOY_AZURE.md`.
+
 Backend (`cd backend`):
 
 ```bash
