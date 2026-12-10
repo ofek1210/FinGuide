@@ -38,7 +38,7 @@ az account set --subscription "<שם או ID של ה-subscription>"
 
 ```powershell
 $RG       = "finguide-prod-rg"
-$LOC      = "israelcentral"          # אם האזור חסום ב-subscription: westeurope
+$LOC      = "swedencentral"          # ראה הערה למטה על אזורים
 $ACR      = "finguideacr$(Get-Random -Max 99999)"   # שם ייחודי גלובלית, אותיות קטנות ומספרים בלבד
 $ST       = "finguidest$(Get-Random -Max 99999)"    # שם ייחודי גלובלית
 $PLAN     = "finguide-plan"
@@ -49,9 +49,15 @@ $APP_URL  = "https://$APP.azurewebsites.net"
 
 שמור את הערכים שנוצרו (`echo $ACR $ST $APP`). תצטרך אותם לעדכונים בעתיד.
 
+**אזורים במנוי חדש:** לא כל אזור זמין במנוי חדש. בהקמה הראשונה נתקלנו בשתי חסימות:
+- **West Europe** החזיר `RequestDisallowedByAzure`, כלומר האזור לא מקבל כרגע לקוחות חדשים.
+- **North Europe** החזיר `Current Limit (B1 App Service instances): 0`, כלומר אין במנוי מכסה ל-B1 באזור הזה.
+
+**Sweden Central** עבד. אם אזור נחסם, מנסים אחר. ה-Container Registry יכול להיות באזור שונה מהאפליקציה, אבל את ה-Storage כדאי לשים באותו אזור כמו האפליקציה.
+
 ## 2. MongoDB Atlas
 
-1. ב-https://cloud.mongodb.com יוצרים Cluster מסוג **M0 (Free)**, עם Provider **Azure** ואזור קרוב (Israel Central או West Europe).
+1. ב-https://cloud.mongodb.com יוצרים Cluster מסוג **M0 (Free)**, עם Provider **Azure** ואזור קרוב לאפליקציה (Sweden Central או North Europe).
 2. ב-**Database Access** יוצרים משתמש עם סיסמה חזקה.
 3. ב-**Network Access** מוסיפים `0.0.0.0/0`. ל-App Service אין IP יוצא קבוע בתוכנית B1, ולכן ההגנה היא הסיסמה החזקה.
 4. ב-**Connect → Drivers** מעתיקים את ה-URI ומוסיפים את שם מסד הנתונים לפני ה-`?`:
@@ -70,23 +76,29 @@ az acr create -n $ACR -g $RG --sku Basic --admin-enabled true
 
 ## 4. בניית ה-image
 
-**אפשרות א': בנייה בענן**, בלי Docker מקומי:
+בונים מקומית עם Docker Desktop (הוא צריך לרוץ). לא בונים ישירות מתיקיית הריפו. בונים מעותק נקי שמייצאים מ-git:
+- **בלי `node_modules`:** התלות `finguide-monorepo: file:..` יוצרת בתוך `node_modules` קישור מעגלי. `az acr build` נתקע עליו בלולאה אינסופית.
+- **בלי קבצים מקומיים:** בעותק לא נכנסים `.env`, תלושים, או שינויים שעוד לא עברו commit.
 
 ```powershell
-az acr build -r $ACR -t finguide:v1 --build-arg VITE_GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID .
-```
+$BUILD = Join-Path $env:TEMP "finguide-build"
+Remove-Item -Recurse -Force $BUILD -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $BUILD | Out-Null
+git fetch origin main
+git archive --format=tar -o "$BUILD.tar" origin/main
+tar -xf "$BUILD.tar" -C $BUILD
+Remove-Item "$BUILD.tar"
 
-אם מתקבלת שגיאה ש-ACR Tasks לא זמין ב-subscription (קורה במנויי Free/Student), משתמשים באפשרות ב'.
-
-**אפשרות ב': בנייה מקומית** (Docker Desktop צריך לרוץ):
-
-```powershell
-docker build --build-arg VITE_GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID -t "$ACR.azurecr.io/finguide:v1" .
+docker build --platform linux/amd64 --build-arg VITE_GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID `
+  -t "$ACR.azurecr.io/finguide:v1" -t "$ACR.azurecr.io/finguide:latest" $BUILD
 az acr login -n $ACR
 docker push "$ACR.azurecr.io/finguide:v1"
+docker push "$ACR.azurecr.io/finguide:latest"
 ```
 
-ה-`.dockerignore` בשורש מוציא מה-build את `.env` ואת `uploads/`, כך שסודות ותלושים אמיתיים לא נכנסים ל-image.
+`az acr build` (בנייה בענן, בלי Docker) לא עובד במנויים חדשים. הוא נכשל עם `TasksOperationsNotAllowed`, ופתיחה שלו דורשת פנייה לתמיכה של Azure.
+
+קבצי `package-lock.json` נמצאים ב-`.gitignore`, ולכן ה-build מתקין תלויות עם `npm install` בלי lockfile. כלומר, גרסאות התלויות יכולות להשתנות בין build ל-build.
 
 ## 5. אחסון קבוע לקבצים (Azure Files)
 
@@ -102,20 +114,28 @@ $ST_KEY = az storage account keys list -n $ST -g $RG --query "[0].value" -o tsv
 az appservice plan create -n $PLAN -g $RG -l $LOC --is-linux --sku B1
 
 $ACR_PASS = az acr credential show -n $ACR --query "passwords[0].value" -o tsv
-az webapp create -g $RG -p $PLAN -n $APP `
-  --container-image-name "$ACR.azurecr.io/finguide:v1" `
+az webapp create -g $RG -p $PLAN -n $APP --https-only true `
+  --container-image-name "finguide:latest" `
   --container-registry-url "https://$ACR.azurecr.io" `
   --container-registry-user $ACR `
   --container-registry-password $ACR_PASS
+
+# מגדירים את נתיב ה-image המלא ואת בדיקת הבריאות מקובץ: ב-Windows התו | בערך
+# DOCKER|... נקרא כ-pipe אם מעבירים אותו ישירות ל-az
+$cfg = Join-Path $env:TEMP "finguide-siteconfig.json"
+"{""linuxFxVersion"": ""DOCKER|$ACR.azurecr.io/finguide:latest"", ""healthCheckPath"": ""/api/health""}" |
+  Out-File -Encoding ascii $cfg
+az webapp config set -g $RG -n $APP --generic-configurations "@$cfg" -o none
+Remove-Item $cfg
+az webapp config show -g $RG -n $APP --query linuxFxVersion -o tsv   # צריך להציג את הנתיב המלא
 
 az webapp config storage-account add -g $RG -n $APP `
   --custom-id uploads --storage-type AzureFiles `
   --account-name $ST --share-name uploads --access-key $ST_KEY `
   --mount-path /usr/src/app/backend/uploads
 
-# Always On שומר את ה-cron jobs פעילים. HTTPS בלבד.
+# Always On שומר את ה-cron jobs פעילים
 az webapp config set -g $RG -n $APP --always-on true
-az webapp update -g $RG -n $APP --https-only true
 az webapp log config -g $RG -n $APP --docker-container-logging filesystem
 ```
 
@@ -184,17 +204,26 @@ az webapp log tail -g $RG -n $APP
 
 ## 10. עדכון גרסה
 
+חוזרים על שלב 4 עם תג חדש, למשל `v2` במקום `v1`. בנוסף דוחפים שוב את `latest`, כי האפליקציה רצה ממנו. אחר כך מפעילים מחדש:
+
 ```powershell
-git pull
-az acr build -r $ACR -t finguide:v2 --build-arg VITE_GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID .
-az webapp config container set -g $RG -n $APP --container-image-name "$ACR.azurecr.io/finguide:v2"
+az webapp restart -g $RG -n $APP
 ```
 
-לחזרה לגרסה קודמת מריצים את אותה פקודה עם `:v1`.
+**חזרה לגרסה קודמת:** מצמידים את `latest` לגרסה הקודמת, דוחפים ומפעילים מחדש:
+
+```powershell
+docker pull "$ACR.azurecr.io/finguide:v1"
+docker tag "$ACR.azurecr.io/finguide:v1" "$ACR.azurecr.io/finguide:latest"
+docker push "$ACR.azurecr.io/finguide:latest"
+az webapp restart -g $RG -n $APP
+```
 
 ## מגבלות ידועות
 
 - **זמן בקשה:** App Service מנתק בקשות אחרי 230 שניות. העלאת תלוש רצה באופן סינכרוני, כולל OCR. תלוש סרוק רגיל מסתיים הרבה לפני כן.
 - **מופע אחד:** כרגע צריך להשאיר מופע אחד. ה-rate limiter נשמר בזיכרון, וה-cron jobs ירוצו פעמיים אם יהיו שני מופעים.
 - **root:** הקונטיינר רץ כ-root, כי mount של Azure Files (SMB) שייך ל-root.
+- **Debian 12:** ה-image מבוסס על Debian 12 (bookworm) עם tesseract 5.3. Debian 11 (bullseye) כבר לא נתמך, ו-`apt-get` נכשל בו.
+- **OCR:** בהרצת `npm run eval:ocr` בתוך ה-image, התוצאות טובות יותר מאשר על Windows מקומי עם tesseract 5.5. עדיין יש פערים מול קבצי ה-golden, אבל הם קיימים גם מקומית.
 - **דומיין מותאם:** `az webapp config hostname add` ואחריו `az webapp config ssl create`, ואז מעדכנים את `CLIENT_URL`, `APP_PUBLIC_URL` ואת Google OAuth.
