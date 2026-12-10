@@ -5,13 +5,16 @@
 #   docker run -p 8080:8080 --env-file backend/.env finguide
 
 # ---------- Stage 1: build the frontend ----------
-FROM node:20-bullseye-slim AS frontend-build
+FROM node:20-bookworm-slim AS frontend-build
 
 WORKDIR /app
 # Monorepo layout — frontend depends on "finguide-monorepo": "file:.."
-COPY package.json package-lock.json ./
-COPY frontend/package.json frontend/package-lock.json ./frontend/
-RUN npm ci --prefix frontend
+# package-lock.json files are gitignored in this repo, so a clean checkout has
+# none: the globs copy them only when present, and npm ci needs one.
+COPY package*.json ./
+COPY frontend/package*.json ./frontend/
+RUN if [ -f frontend/package-lock.json ]; then npm ci --prefix frontend; \
+    else npm install --prefix frontend --no-audit --no-fund; fi
 
 COPY frontend/ ./frontend/
 
@@ -21,8 +24,9 @@ ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 RUN npm run build --prefix frontend
 
 # ---------- Stage 2: runtime ----------
-# bullseye matches backend/Dockerfile so tesseract behaves the same as in dev
-FROM node:20-bullseye-slim
+# bookworm, not bullseye: Debian 11 is EOL and its security mirror now 404s,
+# so apt-get fails. Note bookworm ships tesseract 5 (bullseye had 4.1).
+FROM node:20-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
@@ -32,9 +36,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/src/app
-COPY package.json package-lock.json ./
-COPY backend/package.json backend/package-lock.json ./backend/
-RUN npm ci --omit=dev --prefix backend && npm cache clean --force
+COPY package*.json ./
+COPY backend/package*.json ./backend/
+RUN if [ -f backend/package-lock.json ]; then npm ci --omit=dev --prefix backend; \
+    else npm install --omit=dev --prefix backend --no-audit --no-fund; fi \
+  && npm cache clean --force
 
 WORKDIR /usr/src/app/backend
 COPY backend/ .
